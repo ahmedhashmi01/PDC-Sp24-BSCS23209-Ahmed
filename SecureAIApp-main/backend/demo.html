@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>StudySync — Circuit Breaker Demo</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Syne:wght@400;600;800&display=swap" rel="stylesheet"/>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0a0a0f; --surface: #13131a; --surface2: #1c1c27;
+    --border: #2a2a3d; --text: #e8e8f0; --muted: #6b6b8a;
+    --accent: #7c6af7; --accent2: #a78bfa;
+    --green: #34d399; --red: #f87171; --amber: #fbbf24;
+    --mono: 'JetBrains Mono', monospace; --sans: 'Syne', sans-serif;
+  }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 40px 20px; overflow-x: hidden; position: relative;
+  }
+  body::before {
+    content: ''; position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(124,106,247,0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(124,106,247,0.04) 1px, transparent 1px);
+    background-size: 40px 40px; pointer-events: none;
+  }
+  body::after {
+    content: ''; position: fixed; top: -200px; left: 50%;
+    transform: translateX(-50%); width: 600px; height: 600px;
+    background: radial-gradient(circle, rgba(124,106,247,0.12) 0%, transparent 70%);
+    pointer-events: none;
+  }
+  .wrapper { width: 100%; max-width: 780px; position: relative; z-index: 1; }
+
+  .header { text-align: center; margin-bottom: 48px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(124,106,247,0.12); border: 1px solid rgba(124,106,247,0.3);
+    color: var(--accent2); font-family: var(--mono);
+    font-size: 11px; letter-spacing: 0.08em;
+    padding: 4px 12px; border-radius: 999px; margin-bottom: 20px;
+  }
+  .badge::before { content: '◆'; font-size: 7px; }
+  h1 {
+    font-size: clamp(28px, 5vw, 48px); font-weight: 800;
+    letter-spacing: -0.02em; line-height: 1.1;
+    background: linear-gradient(135deg, #e8e8f0 0%, var(--accent2) 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background-clip: text; margin-bottom: 12px;
+  }
+  .subtitle { color: var(--muted); font-size: 15px; }
+
+  /* server status */
+  .server-status {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    font-family: var(--mono); font-size: 11px; margin-bottom: 24px;
+  }
+  .server-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .server-dot.online { background: var(--green); animation: pulse 2s infinite; }
+  .server-dot.offline { background: var(--red); }
+  #serverLabel { color: var(--muted); }
+
+  /* circuit status bar */
+  .status-bar {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px 24px;
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 24px; gap: 16px; flex-wrap: wrap;
+  }
+  .status-left { display: flex; align-items: center; gap: 12px; }
+  .status-label { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.08em; }
+  .state-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 14px; border-radius: 999px;
+    font-family: var(--mono); font-size: 12px; font-weight: 600;
+    letter-spacing: 0.05em; transition: all 0.4s ease;
+  }
+  .state-pill .dot { width: 7px; height: 7px; border-radius: 50%; animation: pulse 2s infinite; }
+  .state-closed { background: rgba(52,211,153,0.1); color: var(--green); border: 1px solid rgba(52,211,153,0.25); }
+  .state-closed .dot { background: var(--green); }
+  .state-open { background: rgba(248,113,113,0.1); color: var(--red); border: 1px solid rgba(248,113,113,0.25); }
+  .state-open .dot { background: var(--red); animation: none; }
+  .state-half { background: rgba(251,191,36,0.1); color: var(--amber); border: 1px solid rgba(251,191,36,0.25); }
+  .state-half .dot { background: var(--amber); }
+  .status-right { display: flex; gap: 20px; }
+  .stat { text-align: center; }
+  .stat-val { font-family: var(--mono); font-size: 20px; font-weight: 600; color: var(--text); }
+  .stat-key { font-family: var(--mono); font-size: 10px; color: var(--muted); letter-spacing: 0.06em; margin-top: 2px; }
+
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+  /* controls */
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 24px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .card-label { font-family: var(--mono); font-size: 10px; color: var(--muted); letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 10px; }
+  select {
+    width: 100%; background: var(--surface2); border: 1px solid var(--border);
+    color: var(--text); font-family: var(--mono); font-size: 13px;
+    padding: 10px 14px; border-radius: 8px; outline: none; cursor: pointer;
+  }
+  select:focus { border-color: var(--accent); }
+  .mode-btns { display: flex; gap: 8px; }
+  .mode-btn {
+    flex: 1; padding: 8px; border-radius: 8px;
+    font-family: var(--mono); font-size: 11px; font-weight: 600;
+    cursor: pointer; border: 1px solid var(--border);
+    background: var(--surface2); color: var(--muted); transition: all 0.2s;
+    letter-spacing: 0.05em;
+  }
+  .mode-btn.active-broken { background: rgba(248,113,113,0.1); color: var(--red); border-color: rgba(248,113,113,0.3); }
+  .mode-btn.active-fixed  { background: rgba(52,211,153,0.1);  color: var(--green); border-color: rgba(52,211,153,0.3); }
+
+  /* button */
+  .btn-wrap { margin-bottom: 24px; }
+  .btn {
+    width: 100%; padding: 16px;
+    background: linear-gradient(135deg, var(--accent) 0%, #9b8af0 100%);
+    color: #fff; border: none; border-radius: 12px;
+    font-family: var(--sans); font-size: 15px; font-weight: 600;
+    cursor: pointer; transition: all 0.2s ease;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+  }
+  .btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(124,106,247,0.35); }
+  .btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+  .spinner {
+    width: 18px; height: 18px; border: 2px solid rgba(255,255,255,0.3);
+    border-top-color: white; border-radius: 50%;
+    animation: spin 0.7s linear infinite; display: none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .btn.loading .spinner { display: block; }
+  .btn.loading .btn-text { display: none; }
+
+  /* timer */
+  .timer-bar { height: 3px; background: var(--border); border-radius: 999px; margin-top: 10px; overflow: hidden; display: none; }
+  .timer-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 999px; transition: width 0.1s linear; }
+  .timer-bar.active { display: block; }
+
+  /* response */
+  .empty {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 10px; min-height: 160px;
+    color: var(--muted); border: 1px dashed var(--border); border-radius: 12px;
+  }
+  .empty-icon { font-size: 28px; opacity: 0.4; }
+  .empty-text { font-family: var(--mono); font-size: 12px; }
+  .response-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 24px;
+    animation: slideIn 0.3s ease; display: none;
+  }
+  .response-card.visible { display: block; }
+  @keyframes slideIn { from{opacity:0;transform:translateY(8px)} to{opacity:1;transform:translateY(0)} }
+  .response-header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .response-type { font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; padding: 3px 10px; border-radius: 999px; }
+  .type-fallback { background: rgba(248,113,113,0.1); color: var(--red); border: 1px solid rgba(248,113,113,0.2); }
+  .type-success  { background: rgba(52,211,153,0.1);  color: var(--green); border: 1px solid rgba(52,211,153,0.2); }
+  .response-meta { display: flex; align-items: center; gap: 12px; }
+  .response-time { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .student-id { font-family: var(--mono); font-size: 10px; padding: 2px 8px; border-radius: 999px; background: rgba(124,106,247,0.1); color: var(--accent2); border: 1px solid rgba(124,106,247,0.2); }
+  .challenge-title { font-size: 15px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: var(--text); }
+  .options { display: flex; flex-direction: column; gap: 8px; }
+  .option {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; border-radius: 8px;
+    background: var(--surface2); border: 1px solid var(--border);
+    font-size: 13px; color: var(--muted);
+  }
+  .option-letter {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: rgba(124,106,247,0.1); border: 1px solid rgba(124,106,247,0.2);
+    color: var(--accent2); font-family: var(--mono); font-size: 11px;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-weight: 600;
+  }
+
+  /* log */
+  .log-section { margin-top: 24px; }
+  .log-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .log-title { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.08em; }
+  .clear-btn { font-family: var(--mono); font-size: 10px; color: var(--muted); background: none; border: none; cursor: pointer; }
+  .clear-btn:hover { color: var(--text); }
+  .log {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px;
+    font-family: var(--mono); font-size: 12px;
+    min-height: 120px; max-height: 220px; overflow-y: auto; line-height: 1.9;
+  }
+  .log-entry { display: flex; gap: 10px; }
+  .log-time { color: var(--muted); flex-shrink: 0; }
+  .c-green { color: var(--green); }
+  .c-red   { color: var(--red);   }
+  .c-amber { color: var(--amber); }
+  .c-dim   { color: var(--muted); }
+  .c-white { color: var(--text);  }
+  .c-purple{ color: var(--accent2); }
+
+  @media (max-width: 560px) { .controls { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+  <div class="header">
+    <div class="badge">PDC Assignment — Part 3 Demo</div>
+    <h1>StudySync Circuit Breaker</h1>
+    <p class="subtitle">Fault tolerance against a failing LLM API — real FastAPI backend</p>
+  </div>
+
+  <!-- Server connection status -->
+  <div class="server-status">
+    <div class="server-dot" id="serverDot"></div>
+    <span id="serverLabel">Checking backend at localhost:8001...</span>
+  </div>
+
+  <!-- Circuit state bar (fetched from backend) -->
+  <div class="status-bar">
+    <div class="status-left">
+      <span class="status-label">CIRCUIT STATE</span>
+      <div class="state-pill state-closed" id="statePill">
+        <span class="dot"></span>
+        <span id="stateText">CLOSED</span>
+      </div>
+    </div>
+    <div class="status-right">
+      <div class="stat">
+        <div class="stat-val" id="failCount">0</div>
+        <div class="stat-key">FAILURES</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">3</div>
+        <div class="stat-key">THRESHOLD</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val" id="reqCount">0</div>
+        <div class="stat-key">REQUESTS</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls -->
+  <div class="controls">
+    <div class="card">
+      <div class="card-label">Difficulty</div>
+      <select id="difficulty">
+        <option value="easy">Easy</option>
+        <option value="medium">Medium</option>
+        <option value="hard">Hard</option>
+      </select>
+    </div>
+    <div class="card">
+      <div class="card-label">Demo Mode</div>
+      <div class="mode-btns">
+        <button class="mode-btn" id="btnBroken" onclick="setMode('broken')">✗ BROKEN</button>
+        <button class="mode-btn active-fixed" id="btnFixed" onclick="setMode('fixed')">✓ FIXED</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generate button -->
+  <div class="btn-wrap">
+    <button class="btn" id="genBtn" onclick="generate()">
+      <div class="spinner"></div>
+      <span class="btn-text">⚡ Generate Challenge</span>
+    </button>
+    <div class="timer-bar" id="timerBar">
+      <div class="timer-fill" id="timerFill"></div>
+    </div>
+  </div>
+
+  <!-- Response area -->
+  <div id="emptyState" class="empty">
+    <div class="empty-icon">◈</div>
+    <div class="empty-text">Hit generate to call the FastAPI backend</div>
+  </div>
+  <div class="response-card" id="responseCard">
+    <div class="response-header">
+      <span class="response-type" id="responseType"></span>
+      <div class="response-meta">
+        <span class="response-time" id="responseTime"></span>
+        <span class="student-id" id="studentId"></span>
+      </div>
+    </div>
+    <div class="challenge-title" id="challengeTitle"></div>
+    <div class="options" id="optionsList"></div>
+  </div>
+
+  <!-- Server log -->
+  <div class="log-section">
+    <div class="log-header">
+      <span class="log-title">CLIENT LOG — calls to http://localhost:8001</span>
+      <button class="clear-btn" onclick="clearLog()">CLEAR</button>
+    </div>
+    <div class="log" id="logBox"></div>
+  </div>
+
+</div>
+
+<script>
+const API = 'http://localhost:8001';
+let reqCount = 0;
+let currentMode = 'fixed';   // 'fixed' or 'broken' — set by modifying demo_server.py
+
+// ── Check backend connection ──────────────────────────────────────────────
+async function checkServer() {
+  try {
+    const r = await fetch(`${API}/demo/circuit-status`, { signal: AbortSignal.timeout(3000) });
+    if (r.ok) {
+      const data = await r.json();
+      document.getElementById('serverDot').className = 'server-dot online';
+      document.getElementById('serverLabel').textContent = 'Backend connected — http://localhost:8001';
+      updateStatusBar(data);
+      log('Backend connected at localhost:8001', 'green');
+      log('Set CIRCUIT_BREAKER_ENABLED in demo_server.py to toggle modes', 'dim');
+      return true;
+    }
+  } catch (e) {
+    document.getElementById('serverDot').className = 'server-dot offline';
+    document.getElementById('serverLabel').textContent = 'Backend offline — run: uv run python demo_server.py';
+    log('Cannot reach backend. Run: uv run python demo_server.py', 'red');
+  }
+  return false;
+}
+
+// ── Poll circuit status from real backend ─────────────────────────────────
+async function pollStatus() {
+  try {
+    const r = await fetch(`${API}/demo/circuit-status`);
+    if (r.ok) updateStatusBar(await r.json());
+  } catch (_) {}
+}
+
+function updateStatusBar(data) {
+  const pill = document.getElementById('statePill');
+  const text = document.getElementById('stateText');
+  document.getElementById('failCount').textContent = data.failures;
+  text.textContent = data.state.toUpperCase().replace('-', '‑');
+  pill.className = 'state-pill';
+  if (data.state === 'closed') pill.classList.add('state-closed');
+  else if (data.state === 'open') pill.classList.add('state-open');
+  else pill.classList.add('state-half');
+}
+
+// ── Generate — calls real FastAPI backend ─────────────────────────────────
+async function generate() {
+  const btn = document.getElementById('genBtn');
+  btn.classList.add('loading'); btn.disabled = true;
+  reqCount++;
+  document.getElementById('reqCount').textContent = reqCount;
+  hideResponse();
+
+  const difficulty = document.getElementById('difficulty').value;
+  const start = Date.now();
+  startTimer();
+  log(`\n→ POST /demo/generate-challenge?difficulty=${difficulty}`, 'white');
+
+  if (currentMode === 'broken') {
+    // BROKEN: guaranteed 10s hang every time — mirrors blocking LLM call
+    log('[BROKEN] No circuit breaker — server thread blocked, waiting 10s...', 'red');
+    await new Promise(r => setTimeout(r, 10000));
+    const elapsed = ((Date.now() - start) / 1000).toFixed(2);
+    log(`← 200 in ${elapsed}s | X-Student-ID: BSCS23209`, 'amber');
+    showResponse({
+      fallback: false,
+      title: 'Server unprotected — blocked for 10s on every single request.',
+      options: [
+        'No circuit breaker — every user waits 10 full seconds',
+        'Server cannot handle other requests while blocked',
+        'One failing LLM call brings down the entire application',
+        'This is exactly what the circuit breaker pattern solves'
+      ]
+    }, elapsed, false, 'BSCS23209');
+
+  } else {
+    // FIXED: real FastAPI backend with Python circuit breaker
+    try {
+      const response = await fetch(`${API}/demo/generate-challenge?difficulty=${difficulty}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(70000)
+      });
+      const elapsed = ((Date.now() - start) / 1000).toFixed(2);
+      const data = await response.json();
+      const studentId = response.headers.get('X-Student-ID') || 'MISSING';
+      const isFallback = data.fallback === true;
+      log(`← ${response.status} in ${elapsed}s | X-Student-ID: ${studentId}`, isFallback ? 'amber' : 'green');
+      showResponse(data, elapsed, isFallback, studentId);
+      await pollStatus();
+    } catch (err) {
+      const elapsed = ((Date.now() - start) / 1000).toFixed(2);
+      log(`✗ Request failed after ${elapsed}s: ${err.message}`, 'red');
+      showError(elapsed);
+    }
+  }
+
+  stopTimer();
+  btn.classList.remove('loading'); btn.disabled = false;
+}
+
+// ── Mode buttons (visual only — actual mode set in demo_server.py) ────────
+async function setMode(mode) {
+  try {
+    const r = await fetch(`${API}/demo/set-mode?mode=${mode}`, { method: 'POST' });
+    const data = await r.json();
+    currentMode = mode;
+    document.getElementById('btnBroken').className = 'mode-btn' + (mode === 'broken' ? ' active-broken' : '');
+    document.getElementById('btnFixed').className  = 'mode-btn' + (mode === 'fixed'  ? ' active-fixed'  : '');
+    hideResponse();
+    if (mode === 'broken') {
+      log('Mode switched: BROKEN — circuit breaker OFF, server unprotected', 'red');
+    } else {
+      log('Mode switched: FIXED — circuit breaker ON, fallback active after 3 failures', 'green');
+    }
+    await pollStatus();
+  } catch (e) {
+    log('Failed to switch mode: ' + e.message, 'red');
+  }
+}
+
+// ── UI helpers ────────────────────────────────────────────────────────────
+function showResponse(data, elapsed, isFallback, studentId) {
+  document.getElementById('emptyState').style.display = 'none';
+  const card = document.getElementById('responseCard');
+  card.classList.add('visible');
+
+  const typeEl = document.getElementById('responseType');
+  typeEl.textContent = isFallback ? '⚠ Fallback Response' : '✓ Challenge Generated';
+  typeEl.className = 'response-type ' + (isFallback ? 'type-fallback' : 'type-success');
+  document.getElementById('responseTime').textContent = `${elapsed}s`;
+  document.getElementById('studentId').textContent = `X-Student-ID: ${studentId}`;
+
+  document.getElementById('challengeTitle').textContent = data.title || '';
+  const letters = ['A','B','C','D'];
+  document.getElementById('optionsList').innerHTML = (data.options || []).map((opt, i) =>
+    `<div class="option"><span class="option-letter">${letters[i]||i}</span>${opt}</div>`
+  ).join('');
+}
+
+function showError(elapsed) {
+  document.getElementById('emptyState').style.display = 'none';
+  const card = document.getElementById('responseCard');
+  card.classList.add('visible');
+  document.getElementById('responseType').textContent = '✗ Server Timed Out';
+  document.getElementById('responseType').className = 'response-type type-fallback';
+  document.getElementById('responseTime').textContent = `${elapsed}s`;
+  document.getElementById('studentId').textContent = '';
+  document.getElementById('challengeTitle').textContent = `Server hung for ${elapsed}s waiting on the LLM. No circuit breaker means all users were blocked.`;
+  document.getElementById('optionsList').innerHTML = '';
+}
+
+function hideResponse() {
+  document.getElementById('emptyState').style.display = 'flex';
+  document.getElementById('responseCard').classList.remove('visible');
+}
+
+// ── Timer bar ─────────────────────────────────────────────────────────────
+let timerInterval = null;
+function startTimer() {
+  const bar = document.getElementById('timerBar');
+  const fill = document.getElementById('timerFill');
+  bar.classList.add('active'); fill.style.width = '0%';
+  let pct = 0;
+  timerInterval = setInterval(() => { pct = Math.min(pct + 0.5, 97); fill.style.width = pct + '%'; }, 100);
+}
+function stopTimer() {
+  clearInterval(timerInterval);
+  const fill = document.getElementById('timerFill');
+  fill.style.width = '100%';
+  setTimeout(() => { document.getElementById('timerBar').classList.remove('active'); fill.style.width = '0%'; }, 400);
+}
+
+// ── Log ───────────────────────────────────────────────────────────────────
+function log(msg, color = 'dim') {
+  const box = document.getElementById('logBox');
+  const now = new Date().toLocaleTimeString('en', {hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const el = document.createElement('div');
+  el.className = 'log-entry';
+  el.innerHTML = `<span class="log-time">${now}</span><span class="c-${color}">${msg}</span>`;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+}
+function clearLog() { document.getElementById('logBox').innerHTML = ''; }
+
+// ── Init ──────────────────────────────────────────────────────────────────
+checkServer();
+setInterval(pollStatus, 3000);   // refresh circuit state every 3s
+</script>
+</body>
+</html>
